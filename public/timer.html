@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Live Payment Timer</title>
+  <script src="/socket.io/socket.io.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Segoe UI', system-ui, sans-serif; }
+    body { background: #0b111a; color: #e6edf5; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .card { background: #131c29; border: 1px solid #223047; border-radius: 18px; padding: 32px 24px; max-width: 420px; width: 100%; text-align: center; }
+    .biz { color: #8fa3bd; font-size: 0.9rem; margin-bottom: 8px; }
+    .timer { font-family: ui-monospace, monospace; font-size: 3.5rem; font-weight: 800; color: #f59e0b; margin: 18px 0; letter-spacing: 2px; }
+    .status { display: inline-block; padding: 8px 16px; border-radius: 999px; font-weight: 700; font-size: 0.9rem; margin-bottom: 14px; }
+    .AWAITING_PAYMENT { background: rgba(245,158,11,0.15); color: #f59e0b; }
+    .LOCKED_PENDING_VERIFICATION { background: rgba(168,85,247,0.2); color: #d8b4fe; }
+    .VERIFIED { background: rgba(34,197,94,0.15); color: #22c55e; }
+    .REJECTED { background: rgba(239,68,68,0.15); color: #ef4444; }
+    .EXPIRED { background: rgba(143,163,189,0.15); color: #8fa3bd; }
+    .note { color: #8fa3bd; font-size: 0.9rem; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div id="bizName" class="biz">PayBot</div>
+    <h2 id="custName" style="font-size:1.2rem;">Payment Session</h2>
+    <div id="timerDisplay" class="timer">20:00</div>
+    <div id="statusBadge" class="status AWAITING_PAYMENT">Loading...</div>
+    <p id="noteText" class="note"></p>
+  </div>
+
+  <script>
+    const sessionId = window.location.pathname.split('/').pop();
+    const socket = io();
+
+    function applyState(s) {
+      document.getElementById('bizName').textContent = s.businessName || 'PayBot';
+      document.getElementById('custName').textContent = s.amount ? `${s.name} • ${s.amount}` : s.name;
+      document.getElementById('timerDisplay').textContent = s.remainingFormatted || '00:00';
+
+      const badge = document.getElementById('statusBadge');
+      badge.className = `status ${s.status}`;
+      const map = {
+        AWAITING_PAYMENT: '🟡 Waiting for Payment',
+        LOCKED_PENDING_VERIFICATION: '🔒 Chat Locked — Admin Verifying',
+        VERIFIED: '✅ Payment Verified & Unlocked',
+        REJECTED: '❌ Payment Rejected',
+        EXPIRED: '⌛ Timer Expired'
+      };
+      badge.textContent = map[s.status] || s.status;
+
+      const note = document.getElementById('noteText');
+      if (s.status === 'AWAITING_PAYMENT') {
+        note.textContent = 'WhatsApp chat me QR code scan karke pay karein, phir "paid" likhein ya screenshot bhejein.';
+      } else if (s.status === 'LOCKED_PENDING_VERIFICATION') {
+        note.textContent = 'QR code remove kar diya gaya hai. Aapki chat locked hai jab tak Admin verify ya reject na kare.';
+      } else if (s.status === 'VERIFIED') {
+        note.textContent = 'Aapki payment verify ho gayi hai aur chat unlock ho chuki hai!';
+      } else if (s.status === 'REJECTED') {
+        note.textContent = 'Admin ne payment reject ki hai. Dobara pay karne ke liye WhatsApp par "pay" likhein.';
+      } else {
+        note.textContent = '20-minute timer khatam ho gaya hai. Naye QR ke liye WhatsApp par "pay" likhein.';
+      }
+    }
+
+    async function refresh() {
+      const res = await fetch(`/api/timer/${sessionId}`);
+      if (!res.ok) {
+        document.getElementById('statusBadge').textContent = 'Session Not Found';
+        return;
+      }
+      applyState(await res.json());
+    }
+
+    socket.on('timers:tick', (ticks) => {
+      const found = ticks.find((t) => t.id === sessionId);
+      if (found) {
+        document.getElementById('timerDisplay').textContent = found.remainingFormatted;
+      }
+    });
+
+    socket.on('sessions:update', refresh);
+    refresh();
+  </script>
+</body>
+</html>
+
