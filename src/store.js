@@ -1,10 +1,13 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
 export const PAYMENT_DURATION_MS = 20 * 60 * 1000; // 20 minutes
 
-const DATA_DIR = path.resolve('data');
+export const DATA_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'goshop-data')
+  : path.resolve('data');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const SETTINGS_FILE = path.join(DATA_DIR, 'settings.json');
 
@@ -69,6 +72,12 @@ export class PaymentStore {
 
   saveSessions() {
     ensureDataDir();
+    if (this.sessions.size === 0) {
+      if (fs.existsSync(SESSIONS_FILE)) {
+        fs.unlinkSync(SESSIONS_FILE);
+      }
+      return;
+    }
     const obj = Object.fromEntries(this.sessions.entries());
     fs.writeFileSync(SESSIONS_FILE, JSON.stringify(obj, null, 2), 'utf8');
   }

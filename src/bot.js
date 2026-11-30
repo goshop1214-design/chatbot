@@ -159,6 +159,7 @@ export class WhatsAppPayBot {
       browser: ['PayBot Dashboard', 'Chrome', '1.0.0'],
       markOnlineOnConnect: false,
       syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
       keepAliveIntervalMs: 25000,
     });
 
@@ -195,65 +196,7 @@ export class WhatsAppPayBot {
       }
     });
 
-    this.sock.ev.on('chats.upsert', (chats) => {
-      for (const c of chats) {
-        this.recordChat(c.id, {
-          name: c.name || c.notify,
-          timestamp: c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : undefined,
-        });
-      }
-      this.io.emit('chats:update', this.listChats());
-    });
-
-    this.sock.ev.on('chats.update', (updates) => {
-      for (const c of updates) {
-        this.recordChat(c.id, {
-          name: c.name || c.notify,
-          timestamp: c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : undefined,
-        });
-      }
-      this.io.emit('chats:update', this.listChats());
-    });
-
-    this.sock.ev.on('contacts.upsert', (contacts) => {
-      for (const c of contacts) {
-        this.recordChat(c.id, { name: c.notify || c.name || c.verifiedName });
-      }
-      this.io.emit('chats:update', this.listChats());
-    });
-
-    this.sock.ev.on('messaging-history.set', ({ chats = [], contacts = [], messages = [] }) => {
-      for (const c of contacts) {
-        this.recordChat(c.id, { name: c.notify || c.name || c.verifiedName });
-      }
-      for (const c of chats) {
-        this.recordChat(c.id, {
-          name: c.name || c.notify,
-          timestamp: c.conversationTimestamp ? Number(c.conversationTimestamp) * 1000 : undefined,
-        });
-      }
-      for (const m of messages) {
-        const jid = m.key?.remoteJid;
-        if (!jid || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
-        const text = this.extractText(m);
-        const isImg = this.hasImage(m);
-        const ts = Number(m.messageTimestamp || 0) * 1000;
-        this.recordChat(jid, {
-          name: !m.key.fromMe ? m.pushName : undefined,
-          lastMessage: text || (isImg ? '📷 Image' : ''),
-          timestamp: ts,
-        });
-        this.recordMessage(jid, {
-          id: m.key?.id,
-          fromMe: m.key?.fromMe,
-          text,
-          hasImage: isImg,
-          timestamp: ts,
-        });
-      }
-      this.io.emit('chats:update', this.listChats());
-    });
-
+    // Only track live messages for customers with an active QR/payment session (keeps RAM & storage near zero)
     this.sock.ev.on('messages.upsert', async ({ messages, type }) => {
       if (type !== 'notify' && type !== 'append') return;
       for (const msg of messages) {
@@ -268,19 +211,22 @@ export class WhatsAppPayBot {
         const isImg = this.hasImage(msg);
         const ts = Number(msg.messageTimestamp || 0) * 1000 || Date.now();
 
-        this.recordChat(jid, {
-          name: !msg.key.fromMe ? msg.pushName : undefined,
-          lastMessage: text || (isImg ? '📷 Image' : ''),
-          timestamp: ts,
-        });
-        this.recordMessage(jid, {
-          id: msgId,
-          fromMe: msg.key.fromMe,
-          text,
-          hasImage: isImg,
-          timestamp: ts,
-        });
-        this.io.emit('chats:update', this.listChats());
+        // Only store chat/message in memory if this customer already has an active payment session
+        if (this.store.getSession(jid)) {
+          this.recordChat(jid, {
+            name: !msg.key.fromMe ? msg.pushName : undefined,
+            lastMessage: text || (isImg ? '📷 Image' : ''),
+            timestamp: ts,
+          });
+          this.recordMessage(jid, {
+            id: msgId,
+            fromMe: msg.key.fromMe,
+            text,
+            hasImage: isImg,
+            timestamp: ts,
+          });
+          this.io.emit('chats:update', this.listChats());
+        }
 
         // Ignore old history sync messages on 'append'; allow recent phone-sent fromMe commands
         if (type === 'append') {
@@ -571,6 +517,11 @@ export class WhatsAppPayBot {
 
     const session = this.store.startPaymentSession(jid, { name, amount: displayAmount });
     this.sentFreshUnder5Min.delete(jid);
+    this.recordChat(jid, {
+      name: session.name,
+      lastMessage: `QR sent (${session.amount || 'Payment'})`,
+      timestamp: Date.now(),
+    });
 
     const amountLine = session.amount ? `💰 *Amount:* ${session.amount}\n` : '';
 
@@ -678,6 +629,7 @@ export class WhatsAppPayBot {
 
   cleanupCustomerData(jid) {
     this.store.removeSession(jid);
+    this.chats.delete(jid);
     this.chatMessages.delete(jid);
     this.lastChatEditAt.delete(jid);
     this.sentFreshUnder5Min.delete(jid);
