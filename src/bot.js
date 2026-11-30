@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import pino from 'pino';
 import QRCode from 'qrcode';
@@ -12,7 +13,9 @@ import {
 import { formatRemaining, jidToPhone } from './store.js';
 import { generateRaastQrBuffer, parseOwnerPayCommand } from './raastQr.js';
 
-const AUTH_DIR = path.resolve('auth_info');
+const AUTH_DIR = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'goshop-auth')
+  : path.resolve('auth_info');
 
 const PAY_TRIGGERS = ['pay', 'qr', 'payment', 'buy', 'order', 'send qr', 'fees', 'price'];
 const PAID_TRIGGERS = ['paid', 'done', 'payment done', 'sent', 'pay done', 'transfer done', 'bhej diya'];
@@ -107,10 +110,40 @@ export class WhatsAppPayBot {
     this.io.emit('chats:update', this.listChats());
   }
 
+  restoreAuthFromEnv() {
+    const b64 = process.env.AUTH_STATE_B64;
+    if (!b64) return;
+    const credsPath = path.join(AUTH_DIR, 'creds.json');
+    if (fs.existsSync(credsPath)) return;
+    try {
+      const files = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+      if (!fs.existsSync(AUTH_DIR)) fs.mkdirSync(AUTH_DIR, { recursive: true });
+      for (const [name, contentB64] of Object.entries(files)) {
+        fs.writeFileSync(path.join(AUTH_DIR, path.basename(name)), Buffer.from(contentB64, 'base64'));
+      }
+      console.log('[WhatsApp] Restored auth_info from AUTH_STATE_B64');
+    } catch (err) {
+      console.error('[WhatsApp] Failed to restore AUTH_STATE_B64:', err.message);
+    }
+  }
+
+  exportAuthBase64() {
+    if (!fs.existsSync(AUTH_DIR)) return '';
+    const files = {};
+    for (const name of fs.readdirSync(AUTH_DIR)) {
+      const full = path.join(AUTH_DIR, name);
+      if (fs.statSync(full).isFile()) {
+        files[name] = fs.readFileSync(full).toString('base64');
+      }
+    }
+    return Buffer.from(JSON.stringify(files), 'utf8').toString('base64');
+  }
+
   async start() {
     if (!fs.existsSync(AUTH_DIR)) {
       fs.mkdirSync(AUTH_DIR, { recursive: true });
     }
+    this.restoreAuthFromEnv();
 
     const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
     const { version } = await fetchLatestBaileysVersion();

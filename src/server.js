@@ -4,13 +4,13 @@ import path from 'node:path';
 import express from 'express';
 import { Server as SocketIOServer } from 'socket.io';
 import multer from 'multer';
-import { PaymentStore, formatRemaining } from './store.js';
+import { PaymentStore, formatRemaining, DATA_DIR } from './store.js';
 import { WhatsAppPayBot } from './bot.js';
 
 const PORT = Number(process.env.PORT) || 3000;
 const BASE_URL = process.env.BASE_URL || `http://localhost:${PORT}`;
 
-const UPLOADS_DIR = path.resolve('data/uploads');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 if (!fs.existsSync(UPLOADS_DIR)) {
   fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 }
@@ -39,6 +39,14 @@ io.on('connection', (socket) => {
   });
   socket.emit('sessions:update', store.listSessions());
   socket.emit('chats:update', bot.listChats());
+});
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, status: bot.status, uptime: Math.floor(process.uptime()) });
+});
+
+app.get('/api/export-auth', (_req, res) => {
+  res.json({ authStateB64: bot.exportAuthBase64() });
 });
 
 app.get('/api/state', (_req, res) => {
@@ -177,8 +185,19 @@ app.post('/api/logout', async (_req, res) => {
   res.json({ ok: true });
 });
 
-server.listen(PORT, () => {
-  console.log(`🚀 WhatsApp PayBot Dashboard running at ${BASE_URL}`);
-  bot.start().catch((err) => console.error('[WhatsApp] Startup error:', err));
-});
+if (!process.env.VERCEL) {
+  server.listen(PORT, () => {
+    console.log(`🚀 WhatsApp PayBot Dashboard running at ${BASE_URL}`);
+    bot.start().catch((err) => console.error('[WhatsApp] Startup error:', err));
+
+    // Keep-alive self-ping for Render when RENDER_EXTERNAL_URL is present
+    if (process.env.RENDER_EXTERNAL_URL) {
+      setInterval(() => {
+        fetch(`${process.env.RENDER_EXTERNAL_URL}/health`).catch(() => {});
+      }, 9 * 60 * 1000);
+    }
+  });
+}
+
+export default app;
 
